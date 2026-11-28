@@ -1,0 +1,14 @@
+../Core/Src/bq76952.c:68:16:bq_checksum	24	static
+../Core/Src/bq76952.c:76:13:bq_read_u8	16	static
+../Core/Src/bq76952.c:80:13:bq_read_u16	24	static
+../Core/Src/bq76952.c:89:13:bq_send_subcmd	24	static
+../Core/Src/bq76952.c:100:13:bq_read_subcmd	16	static
+../Core/Src/bq76952.c:107:13:bq_write_ram_bytes	32	static
+../Core/Src/bq76952.c:133:13:bq_write_ram_u8	16	static
+../Core/Src/bq76952.c:137:13:bq_write_ram_u16	24	static
+../Core/Src/bq76952.c:144:13:bq_write_ram_float	24	static
+../Core/Src/bq76952.c:152:6:BQ76952_ReadDeviceID	24	static
+../Core/Src/bq76952.c:161:6:BQ76952_Init4S	24	static
+../Core/Src/bq76952.c:238:6:BQ76952_SetAllFetsOn	8	static
+../Core/Src/bq76952.c:242:6:BQ76952_SetAllFetsOff	8	static
+../Core/Src/bq76952.c:246:6:BQ76952_ReadAll	32	static

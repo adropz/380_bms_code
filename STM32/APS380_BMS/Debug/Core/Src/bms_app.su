@@ -1,0 +1,5 @@
+../Core/Src/bms_app.c:102:13:bms_alert_rising_edge	16	static
+../Core/Src/bms_app.c:113:13:bms_poll_hardware	16	static
+../Core/Src/bms_app.c:155:6:BMS_App_Init	24	static
+../Core/Src/bms_app.c:194:6:BMS_App_Tick	24	static
+../Core/Src/bms_app.c:233:13:BMS_App_GetState	4	static

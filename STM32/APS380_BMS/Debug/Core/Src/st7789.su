@@ -1,0 +1,15 @@
+../Core/Src/st7789.c:39:20:cs_low	8	static
+../Core/Src/st7789.c:43:20:cs_high	8	static
+../Core/Src/st7789.c:47:20:dc_cmd	8	static
+../Core/Src/st7789.c:51:20:dc_data	8	static
+../Core/Src/st7789.c:55:13:lcd_write_cmd	16	static
+../Core/Src/st7789.c:62:13:lcd_write_data	16	static
+../Core/Src/st7789.c:72:13:lcd_write_u8	16	static
+../Core/Src/st7789.c:76:13:lcd_set_window	32	static
+../Core/Src/st7789.c:97:13:get_glyph_5x7	24	static
+../Core/Src/st7789.c:203:6:ST7789_Init	16	static
+../Core/Src/st7789.c:239:6:ST7789_FillRect	32	static
+../Core/Src/st7789.c:267:6:ST7789_FillScreen	24	static
+../Core/Src/st7789.c:271:6:ST7789_DrawRect	32	static
+../Core/Src/st7789.c:281:6:ST7789_DrawChar	56	static
+../Core/Src/st7789.c:326:6:ST7789_DrawString	48	static

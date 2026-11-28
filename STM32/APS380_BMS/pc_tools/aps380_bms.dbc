@@ -1,0 +1,20 @@
+VERSION ""
+
+NS_ :
+BS_:
+
+BU_: BMS PC
+
+BO_ 256 BMS_CellVoltages: 8 BMS
+ SG_ Cell1_mV : 0|16@1+ (1,0) [0|5000] "mV" PC
+ SG_ Cell2_mV : 16|16@1+ (1,0) [0|5000] "mV" PC
+ SG_ Cell3_mV : 32|16@1+ (1,0) [0|5000] "mV" PC
+ SG_ Cell4_mV : 48|16@1+ (1,0) [0|5000] "mV" PC
+
+BO_ 257 BMS_PackStatus: 8 BMS
+ SG_ PackVoltage_V : 0|16@1+ (0.01,0) [0|25] "V" PC
+ SG_ PackCurrent_mA : 16|16@1- (1,0) [-32768|32767] "mA" PC
+ SG_ FET_Status : 32|8@1+ (1,0) [0|255] "" PC
+ SG_ Safety_Status_A : 40|8@1+ (1,0) [0|255] "" PC
+ SG_ Balancing_Mask : 48|8@1+ (1,0) [0|15] "" PC
+ SG_ InternalTemp_C : 56|8@1- (1,0) [-128|127] "C" PC
