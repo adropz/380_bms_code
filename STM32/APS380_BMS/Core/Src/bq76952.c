@@ -1,15 +1,10 @@
-/*
- * bq76952.c
- *
- *  Created on: 2026年11月24日
- *      Author: shaoj
- */
-
 #include "bq76952.h"
-#include "soft_i2c.h"
 #include <string.h>
 
-/* --- Direct Command Registers --- */
+/* Pointer to the STM32 HAL I2C3 handle (&hi2c3) stored during BQ76952_Init4S() */
+static I2C_HandleTypeDef *s_hi2c = NULL;
+
+/* --- Direct Command Registers (1-byte register addresses) --- */
 #define CMD_SAFETY_STATUS_A     0x03U
 #define CMD_CELL1_VOLTAGE       0x14U
 #define CMD_CELL2_VOLTAGE       0x16U
@@ -23,7 +18,7 @@
 #define CMD_INT_TEMP            0x68U
 #define CMD_FET_STATUS          0x7FU
 
-/* --- Subcommands --- */
+/* --- Subcommands (2-byte little-endian codes written to 0x3E/0x3F) --- */
 #define SUBCMD_DEVICE_NUMBER    0x0001U
 #define SUBCMD_FET_ENABLE       0x0022U
 #define SUBCMD_CB_ACTIVE_CELLS  0x0083U
@@ -32,7 +27,7 @@
 #define SUBCMD_ALL_FETS_OFF     0x0095U
 #define SUBCMD_ALL_FETS_ON      0x0096U
 
-/* --- Data Memory (RAM) Addresses --- */
+/* --- Data Memory (RAM) Addresses (programmed inside CONFIG_UPDATE mode) --- */
 #define DM_CC_GAIN              0x91A8U  /* F4: 7.4768 / Rsense_mOhm */
 #define DM_CAPACITY_GAIN        0x91ACU  /* F4: CC_Gain * 298261.6178 */
 #define DM_REG12_CONFIG         0x9236U  /* H1 */
@@ -63,47 +58,88 @@
 #define DM_CB_STOP_DELTA_RLX    0x9342U  /* U1: mV */
 #define DM_MFG_STATUS_INIT      0x9343U  /* H2 */
 
-/* --- Low-Level Protocol Helpers --- */
+/* ============================================================================
+ * LOW-LEVEL HAL I2C3 PROTOCOL HELPERS
+ * ============================================================================ */
 
+/* BQ76952 RAM write checksum: bitwise NOT of the 8-bit sum of address + data bytes */
 static uint8_t bq_checksum(const uint8_t *buf, uint8_t len) {
     uint8_t sum = 0U;
-    for (uint8_t i = 0; i < len; i++) {
+    for (uint8_t i = 0U; i < len; i++) {
         sum = (uint8_t)(sum + buf[i]);
     }
     return (uint8_t)(~sum);
 }
 
+/* Writes 'len' bytes starting at 8-bit register 'reg' over hardware I2C3 */
+static bool bq_i2c_write(uint8_t reg, const uint8_t *data, uint16_t len) {
+    if (s_hi2c == NULL || data == NULL || len == 0U) {
+        return false;
+    }
+    HAL_StatusTypeDef st = HAL_I2C_Mem_Write(s_hi2c,
+                                             BQ76952_I2C_ADDR,
+                                             (uint16_t)reg,
+                                             I2C_MEMADD_SIZE_8BIT,
+                                             (uint8_t *)data,
+                                             len,
+                                             BQ76952_I2C_TIMEOUT_MS);
+    return (st == HAL_OK);
+}
+
+/* Reads 'len' bytes starting at 8-bit register 'reg' over hardware I2C3 (with Repeated START) */
+static bool bq_i2c_read(uint8_t reg, uint8_t *data, uint16_t len) {
+    if (s_hi2c == NULL || data == NULL || len == 0U) {
+        return false;
+    }
+    HAL_StatusTypeDef st = HAL_I2C_Mem_Read(s_hi2c,
+                                            BQ76952_I2C_ADDR,
+                                            (uint16_t)reg,
+                                            I2C_MEMADD_SIZE_8BIT,
+                                            data,
+                                            len,
+                                            BQ76952_I2C_TIMEOUT_MS);
+    return (st == HAL_OK);
+}
+
 static bool bq_read_u8(uint8_t reg, uint8_t *val) {
-    return SoftI2C_ReadReg(BQ76952_I2C_ADDR, reg, val, 1U);
+    return bq_i2c_read(reg, val, 1U);
 }
 
 static bool bq_read_u16(uint8_t reg, uint16_t *val) {
     uint8_t buf[2];
-    if (!SoftI2C_ReadReg(BQ76952_I2C_ADDR, reg, buf, 2U)) {
+    if (!bq_i2c_read(reg, buf, 2U)) {
         return false;
     }
+    /* BQ76952 returns all multi-byte values in little-endian (LSB first) */
     *val = (uint16_t)((uint16_t)buf[0] | ((uint16_t)buf[1] << 8));
     return true;
 }
 
+/* Sends a 16-bit subcommand to 0x3E/0x3F and waits 2 ms for internal execution */
 static bool bq_send_subcmd(uint16_t subcmd) {
     uint8_t buf[2];
     buf[0] = (uint8_t)(subcmd & 0xFFU);
     buf[1] = (uint8_t)((subcmd >> 8) & 0xFFU);
-    if (!SoftI2C_WriteReg(BQ76952_I2C_ADDR, CMD_SUBCMD_LOW, buf, 2U)) {
+    if (!bq_i2c_write(CMD_SUBCMD_LOW, buf, 2U)) {
         return false;
     }
     HAL_Delay(2);
     return true;
 }
 
+/* Sends a subcommand, then reads 'rx_len' response bytes from transfer buffer 0x40 */
 static bool bq_read_subcmd(uint16_t subcmd, uint8_t *rx_buf, uint8_t rx_len) {
     if (!bq_send_subcmd(subcmd)) {
         return false;
     }
-    return SoftI2C_ReadReg(BQ76952_I2C_ADDR, CMD_TRANSFER_BUF, rx_buf, rx_len);
+    return bq_i2c_read(CMD_TRANSFER_BUF, rx_buf, rx_len);
 }
 
+/*
+ * Writes 1..4 bytes to a BQ76952 Data Memory (RAM) register:
+ *   1. Write [addr_lo, addr_hi, data...] to 0x3E
+ *   2. Write [checksum, total_length] to 0x60/0x61 to commit the value
+ */
 static bool bq_write_ram_bytes(uint16_t dm_addr, const uint8_t *data, uint8_t len) {
     if (len == 0U || len > 4U) {
         return false;
@@ -114,7 +150,7 @@ static bool bq_write_ram_bytes(uint16_t dm_addr, const uint8_t *data, uint8_t le
     tx[1] = (uint8_t)((dm_addr >> 8) & 0xFFU);
     memcpy(&tx[2], data, len);
 
-    if (!SoftI2C_WriteReg(BQ76952_I2C_ADDR, CMD_SUBCMD_LOW, tx, (uint16_t)(len + 2U))) {
+    if (!bq_i2c_write(CMD_SUBCMD_LOW, tx, (uint16_t)(len + 2U))) {
         return false;
     }
 
@@ -122,7 +158,7 @@ static bool bq_write_ram_bytes(uint16_t dm_addr, const uint8_t *data, uint8_t le
     chk_len[0] = bq_checksum(tx, (uint8_t)(len + 2U));
     chk_len[1] = (uint8_t)(len + 4U); /* 2 addr + len data + 1 checksum + 1 length */
 
-    if (!SoftI2C_WriteReg(BQ76952_I2C_ADDR, CMD_CHECKSUM, chk_len, 2U)) {
+    if (!bq_i2c_write(CMD_CHECKSUM, chk_len, 2U)) {
         return false;
     }
 
@@ -143,11 +179,24 @@ static bool bq_write_ram_u16(uint16_t dm_addr, uint16_t val) {
 
 static bool bq_write_ram_float(uint16_t dm_addr, float val) {
     uint8_t buf[4];
-    memcpy(buf, &val, 4U); /* STM32G4 is little-endian, matching BQ76952 */
+    /* Both STM32G4 (ARM Cortex-M4) and BQ76952 use IEEE-754 little-endian floats */
+    memcpy(buf, &val, 4U);
     return bq_write_ram_bytes(dm_addr, buf, 4U);
 }
 
-/* --- Public API --- */
+/* ============================================================================
+ * PUBLIC API
+ * ============================================================================ */
+
+void BQ76952_RecoverBus(void) {
+    if (s_hi2c == NULL) {
+        return;
+    }
+    /* Re-initializing the HAL peripheral clears stuck BUSY/ARLO/BERR flags */
+    (void)HAL_I2C_DeInit(s_hi2c);
+    HAL_Delay(2);
+    (void)HAL_I2C_Init(s_hi2c);
+}
 
 bool BQ76952_ReadDeviceID(uint16_t *dev_id) {
     uint8_t buf[2];
@@ -158,17 +207,25 @@ bool BQ76952_ReadDeviceID(uint16_t *dev_id) {
     return true;
 }
 
-bool BQ76952_Init4S(void) {
+bool BQ76952_Init4S(I2C_HandleTypeDef *hi2c) {
+    if (hi2c == NULL) {
+        return false;
+    }
+    s_hi2c = hi2c;
+
+    /* 1. Quick ping: check if the BQ76952 ACKs at address 0x10 (up to 3 tries) */
+    if (HAL_I2C_IsDeviceReady(s_hi2c, BQ76952_I2C_ADDR, 3U, BQ76952_I2C_TIMEOUT_MS) != HAL_OK) {
+        BQ76952_RecoverBus();
+        return false;
+    }
+
+    /* 2. Confirm the chip identifies itself as 0x7695 */
     uint16_t dev_id = 0U;
-
-    SoftI2C_RecoverBus();
-
-    /* 1. Confirm BQ76952 responds with 0x7695 */
     if (!BQ76952_ReadDeviceID(&dev_id) || (dev_id != BQ76952_EXPECTED_DEV_ID)) {
         return false;
     }
 
-    /* 2. Enter CONFIG_UPDATE mode to program RAM settings */
+    /* 3. Enter CONFIG_UPDATE mode to program RAM configuration safely */
     if (!bq_send_subcmd(SUBCMD_SET_CFGUPDATE)) {
         return false;
     }
@@ -176,34 +233,34 @@ bool BQ76952_Init4S(void) {
 
     bool ok = true;
 
-    /* Disable internal REG0/REG1/REG2 LDOs (Q3 unpopulated; U4 provides +3V3) */
+    /* Disable internal REG0/REG1/REG2 LDOs (Q3 unpopulated; U4/external buck provides +3V3) */
     ok &= bq_write_ram_u8(DM_REG0_CONFIG, 0x00U);
     ok &= bq_write_ram_u8(DM_REG12_CONFIG, 0x00U);
 
-    /* Enable 4S cells: VC1 (bit 0), VC2 (bit 1), VC3 (bit 2), VC16 (bit 15) */
+    /* Enable 4S cells: VC1 (bit 0), VC2 (bit 1), VC3 (bit 2), and VC16 (bit 15) */
     ok &= bq_write_ram_u16(DM_VCELL_MODE, 0x8007U);
 
-    /* Calibrate coulomb counter for R3 = 4.0 mOhm shunt */
-    const float cc_gain = 7.4768f / 4.0f;            /* 1.8692 */
+    /* Calibrate coulomb counter for R3 = 4.0 mOhm shunt resistor */
+    const float cc_gain  = 7.4768f / 4.0f;           /* 1.8692 */
     const float cap_gain = cc_gain * 298261.6178f;   /* 557510.6 */
     ok &= bq_write_ram_float(DM_CC_GAIN, cc_gain);
     ok &= bq_write_ram_float(DM_CAPACITY_GAIN, cap_gain);
 
-    /* Disable external thermistors TS1..TS3 until 10k NTCs are attached to P3 */
+    /* Disable external thermistors TS1..TS3 until 10 kOhm NTCs are attached to P3 */
     ok &= bq_write_ram_u8(DM_TS1_CONFIG, 0x00U);
     ok &= bq_write_ram_u8(DM_TS2_CONFIG, 0x00U);
     ok &= bq_write_ram_u8(DM_TS3_CONFIG, 0x00U);
 
-    /* Voltage protections (18650 Li-Ion defaults) */
+    /* 18650 Li-Ion voltage protections */
     ok &= bq_write_ram_u8(DM_CUV_THRESHOLD, 59U);    /* 59 * 50.6 mV = 2.985 V */
     ok &= bq_write_ram_u16(DM_CUV_DELAY, 303U);      /* ~1.0 s */
     ok &= bq_write_ram_u8(DM_COV_THRESHOLD, 83U);    /* 83 * 50.6 mV = 4.200 V */
     ok &= bq_write_ram_u16(DM_COV_DELAY, 303U);      /* ~1.0 s */
 
-    /* Current protections for 4 mOhm 1/4 W shunt R3 */
-    ok &= bq_write_ram_u8(DM_OCC_THRESHOLD, 4U);     /* 8 mV / 4 mOhm = 2.0 A */
-    ok &= bq_write_ram_u8(DM_OCD1_THRESHOLD, 10U);   /* 20 mV / 4 mOhm = 5.0 A */
-    ok &= bq_write_ram_u8(DM_SCD_THRESHOLD, 2U);     /* 40 mV / 4 mOhm = 10.0 A */
+    /* Current protections scaled for R3 = 4 mOhm (0.25 W shunt limit <= 5 A continuous) */
+    ok &= bq_write_ram_u8(DM_OCC_THRESHOLD, 4U);     /* 8 mV / 4 mOhm = 2.0 A charge */
+    ok &= bq_write_ram_u8(DM_OCD1_THRESHOLD, 10U);   /* 20 mV / 4 mOhm = 5.0 A discharge */
+    ok &= bq_write_ram_u8(DM_SCD_THRESHOLD, 2U);     /* 40 mV / 4 mOhm = 10.0 A short-circuit */
     ok &= bq_write_ram_u8(DM_SCD_DELAY, 7U);         /* ~90 us */
 
     /* Enable SCD, OCD1, OCC, COV, CUV (0xBC) and Internal Over-Temp OTINT (0x40) */
@@ -220,16 +277,16 @@ bool BQ76952_Init4S(void) {
     ok &= bq_write_ram_u8(DM_CB_MIN_DELTA_RLX, 20U);
     ok &= bq_write_ram_u8(DM_CB_STOP_DELTA_RLX, 10U);
 
-    /* FET control: series FETs, charge pump enabled (11 V), autonomous FET_EN on */
+    /* FET control: series FETs, 11 V charge pump enabled, autonomous FET_EN enabled */
     ok &= bq_write_ram_u8(DM_FET_OPTIONS, 0x0DU);
     ok &= bq_write_ram_u8(DM_CHG_PUMP_CTRL, 0x01U);
     ok &= bq_write_ram_u16(DM_MFG_STATUS_INIT, 0x0010U);
 
-    /* 3. Exit CONFIG_UPDATE mode */
+    /* 4. Exit CONFIG_UPDATE mode so new settings take effect */
     ok &= bq_send_subcmd(SUBCMD_EXIT_CFGUPDATE);
     HAL_Delay(10);
 
-    /* 4. Ensure autonomous FET control is active */
+    /* 5. Turn on CHG/DSG FETs under autonomous hardware protection */
     ok &= bq_send_subcmd(SUBCMD_ALL_FETS_ON);
 
     return ok;
@@ -251,26 +308,29 @@ bool BQ76952_ReadAll(BQ76952_Data_t *out) {
     uint16_t raw_u16 = 0U;
     uint8_t  cb_buf[2] = {0U, 0U};
 
+    /* Read our 4 active cells: VC1, VC2, VC3, and VC16 */
     if (!bq_read_u16(CMD_CELL1_VOLTAGE,  &out->cell_mv[0])) return false;
     if (!bq_read_u16(CMD_CELL2_VOLTAGE,  &out->cell_mv[1])) return false;
     if (!bq_read_u16(CMD_CELL3_VOLTAGE,  &out->cell_mv[2])) return false;
     if (!bq_read_u16(CMD_CELL16_VOLTAGE, &out->cell_mv[3])) return false;
 
+    /* Stack voltage in 10 mV units and signed CC2 pack current in mA */
     if (!bq_read_u16(CMD_STACK_VOLTAGE, &out->stack_10mv)) return false;
 
     if (!bq_read_u16(CMD_CC2_CURRENT, &raw_u16)) return false;
     out->current_ma = (int16_t)raw_u16;
 
-    /* Internal temperature is reported in 0.1 Kelvin */
+    /* Internal temperature is reported in 0.1 Kelvin -> convert to 0.1 C and whole C */
     if (!bq_read_u16(CMD_INT_TEMP, &raw_u16)) return false;
     int32_t deci_c = (int32_t)raw_u16 - 2732;
     out->temp_deci_c = (int16_t)deci_c;
     out->temp_c      = (int8_t)(deci_c / 10);
 
+    /* Read MOSFET status and Safety Status A fault flags */
     if (!bq_read_u8(CMD_FET_STATUS, &out->fet_status)) return false;
     if (!bq_read_u8(CMD_SAFETY_STATUS_A, &out->safety_status_a)) return false;
 
-    /* Pack 16-bit active balancing bitmask (VC1..VC3, VC16) into bits 0..3 */
+    /* Map 16-bit active balancing bitmask (VC1..VC3, VC16) into bits 0..3 */
     if (bq_read_subcmd(SUBCMD_CB_ACTIVE_CELLS, cb_buf, 2U)) {
         uint16_t raw_cb = (uint16_t)((uint16_t)cb_buf[0] | ((uint16_t)cb_buf[1] << 8));
         uint8_t mask4 = (uint8_t)(raw_cb & 0x07U); /* Cells 1..3 */
@@ -282,4 +342,3 @@ bool BQ76952_ReadAll(BQ76952_Data_t *out) {
 
     return true;
 }
-

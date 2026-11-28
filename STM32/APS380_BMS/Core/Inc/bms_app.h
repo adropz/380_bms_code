@@ -25,7 +25,7 @@
  *     Use this temporarily when testing the LCD and SH-C30A USB-CAN adapter
  *     before connecting a cell simulator or battery pack.
  * ============================================================================ */
-#define BMS_SIMULATION_MODE         0U
+#define BMS_SIMULATION_MODE         1U
 
 /* Main polling, LCD refresh, and CAN telemetry period (200 ms = 5 Hz) */
 #define BMS_LOOP_PERIOD_MS          200U
@@ -45,7 +45,7 @@ typedef enum {
 } BMS_State_t;
 
 /* Call once during startup inside USER CODE BEGIN 2 */
-void BMS_App_Init(TIM_HandleTypeDef *htim_us,
+void BMS_App_Init(I2C_HandleTypeDef *hi2c_bms,
                   SPI_HandleTypeDef *hspi_lcd,
                   FDCAN_HandleTypeDef *hfdcan);
 

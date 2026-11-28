@@ -57,18 +57,14 @@ void Error_Handler(void);
 /* USER CODE END EFP */
 
 /* Private defines -----------------------------------------------------------*/
-#define BMS_SCL_Pin GPIO_PIN_5
-#define BMS_SCL_GPIO_Port GPIOC
-#define BMS_SDA_Pin GPIO_PIN_7
-#define BMS_SDA_GPIO_Port GPIOC
-#define BMS_ALERT_Pin GPIO_PIN_9
-#define BMS_ALERT_GPIO_Port GPIOC
 #define LCD_RST_Pin GPIO_PIN_8
 #define LCD_RST_GPIO_Port GPIOA
 #define LCD_DC_Pin GPIO_PIN_9
 #define LCD_DC_GPIO_Port GPIOA
 #define LCD_CS_Pin GPIO_PIN_10
 #define LCD_CS_GPIO_Port GPIOA
+#define BMS_ALERT_Pin GPIO_PIN_10
+#define BMS_ALERT_GPIO_Port GPIOC
 
 /* USER CODE BEGIN Private defines */
 
