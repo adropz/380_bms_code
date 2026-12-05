@@ -1,4 +1,5 @@
-../Core/Src/bms_app.c:43:13:bms_fill_simulated_data	2
-../Core/Src/bms_app.c:137:6:BMS_App_Init	1
-../Core/Src/bms_app.c:173:6:BMS_App_Tick	3
+../Core/Src/bms_app.c:91:13:bms_alert_rising_edge	3
+../Core/Src/bms_app.c:102:13:bms_poll_hardware	7
+../Core/Src/bms_app.c:137:6:BMS_App_Init	3
+../Core/Src/bms_app.c:173:6:BMS_App_Tick	6
 ../Core/Src/bms_app.c:210:13:BMS_App_GetState	1

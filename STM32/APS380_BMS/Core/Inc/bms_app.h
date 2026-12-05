@@ -25,7 +25,7 @@
  *     Use this temporarily when testing the LCD and SH-C30A USB-CAN adapter
  *     before connecting a cell simulator or battery pack.
  * ============================================================================ */
-#define BMS_SIMULATION_MODE         1U
+#define BMS_SIMULATION_MODE         0U
 
 /* Main polling, LCD refresh, and CAN telemetry period (200 ms = 5 Hz) */
 #define BMS_LOOP_PERIOD_MS          200U
