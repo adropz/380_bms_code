@@ -27,7 +27,7 @@ SHORT_FAULT_NAMES = {0: "Over-voltage", 1: "Under-voltage", 2: "Over-current chg
                      4: "Short circuit", 5: "Over-temp", 6: "Under-temp", 7: "IC comms lost",
                      8: "MCU watchdog"}
 TEMP_NAMES = ["T1 · cells 1–2", "T2 · cells 3–4", "T3 · FETs/shunt", "T4 · board"]   # simulator / test data
-TEMP_NAMES_BOARD = ["T1 · BQ76952 die", "T2", "T3", "T4"]                                # real board (can_bms.c)
+TEMP_NAMES_BOARD = ["T1 · TS1 (P3)", "T2 · TS2 (P3)", "T3 · TS3 (P3)", "T4 · BQ76952 die"]  # real board (can_bms.c)
 HISTORY_S = 300          # seconds of data kept in the plots
 LINK_TIMEOUT_S = 1.0     # heartbeat older than this = link lost
 # Slightly darker palette
@@ -234,7 +234,7 @@ class MainWindow(QMainWindow):
         self.s_pack_v = Stat("Pack voltage", " V")
         self.s_current = Stat("Current (+chg / -dsg)", " A")
         self.s_power = Stat("Power", " W")
-        self.s_soc_ic = Stat("SOC - BMS IC", " %")
+        self.s_soc_ic = Stat("SOC - Hybrid (BQ+OCV)", " %")
         self.s_soc_mcu = Stat("SOC - STM32 coulomb", " %")
         self.s_state = Stat("State")
         for i, s in enumerate([self.s_pack_v, self.s_current, self.s_power,
@@ -673,7 +673,10 @@ class MainWindow(QMainWindow):
             return
         self.frames += 1
         self.latest.update(d)
-        if arb_id == P.ID_CYCLE_END:        # 0x101 is the last frame of each firmware cycle
+        if "ext_temps_c" in self.latest or "temp_die_c" in self.latest:
+            ext = self.latest.get("ext_temps_c", [None, None, None])
+            self.latest["temps_c"] = [ext[0], ext[1], ext[2], self.latest.get("temp_die_c")]
+        if arb_id == P.ID_CYCLE_END:        # 0x102 is the last frame of each firmware cycle
             self._cycle += 1
             self.latest["heartbeat"] = self._cycle & 0xFF
             self._cycle_done()

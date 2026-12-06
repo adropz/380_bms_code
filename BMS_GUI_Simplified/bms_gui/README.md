@@ -46,10 +46,14 @@ The layout is defined in `protocol.py`; change it there if the firmware changes.
 | | 5 | BQ76952 Safety_Status_A (CUV, COV, OCC, OCD1, OCD2, SCD) |
 | | 6 | balancing mask |
 | | 7 | BQ76952 die temperature, int8 °C |
+| 0x102 | 0–1 | hybrid SoC (BQ76952 DASTATUS6 + OCV), uint16, 0.1% (`0xFFFF` = n/a) |
+| | 2–3 | STM32 software coulomb SoC, uint16, 0.1% (`0xFFFF` = n/a) |
+| | 4–6 | external 103AT-2 NTCs TS1, TS2, TS3 (P3), int8 °C (`-128` = open/n/a) |
+| | 7 | status flags (bit0 = SoC valid, bit1 = OCV rest-sync, bits2..4 = TS1..TS3 valid) |
 
-0x101 is the last frame of each cycle, so it acts as the heartbeat. A gap of more than 1 s
-shows "No heartbeat". The firmware has no SOC or external thermistors yet (shown as n/a),
-and it doesn't accept commands yet, so the GUI is monitor-only (no command buttons).
+0x102 is the last frame of each cycle, so it acts as the heartbeat. A gap of more than 1 s
+shows "No heartbeat". The firmware does not accept commands yet, so the GUI is monitor-only
+(no command buttons).
 
 The simulator and replay files aren't limited by this format: they also carry SOC, four
 temperatures and the temperature faults, so you can try every part of the GUI.

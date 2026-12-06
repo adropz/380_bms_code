@@ -61,13 +61,14 @@ bool CAN_BMS_Init(FDCAN_HandleTypeDef *hfdcan) {
     return (HAL_FDCAN_Start(s_hfdcan) == HAL_OK);
 }
 
-bool CAN_BMS_SendTelemetry(const BQ76952_Data_t *data) {
+bool CAN_BMS_SendTelemetry(const BQ76952_Data_t *data, const BMS_Soc_t *soc) {
     if (data == NULL) {
         return false;
     }
 
     uint8_t f0[8];
     uint8_t f1[8];
+    uint8_t f2[8];
 
     /* Frame 0x100: Cell 1..4 voltages in mV (uint16 little-endian) */
     for (uint8_t i = 0U; i < 4U; i++) {
@@ -75,7 +76,7 @@ bool CAN_BMS_SendTelemetry(const BQ76952_Data_t *data) {
         f0[i * 2U + 1U] = (uint8_t)((data->cell_mv[i] >> 8) & 0xFFU);
     }
 
-    /* Frame 0x101: Stack voltage (10 mV), Current (mA), FETs, Faults, Balance, Temp */
+    /* Frame 0x101: Stack voltage (10 mV), Current (mA), FETs, Faults, Balance, Die Temp */
     uint16_t cur_u16 = (uint16_t)data->current_ma;
     f1[0] = (uint8_t)(data->stack_10mv & 0xFFU);
     f1[1] = (uint8_t)((data->stack_10mv >> 8) & 0xFFU);
@@ -86,7 +87,29 @@ bool CAN_BMS_SendTelemetry(const BQ76952_Data_t *data) {
     f1[6] = data->bal_mask;
     f1[7] = (uint8_t)data->temp_c;
 
+    /* Frame 0x102: Hybrid SoC (0.1%), MCU Coulomb SoC (0.1%), TS1..TS3 (int8 C), Flags */
+    uint16_t soc_ic  = (soc != NULL && soc->valid) ? soc->soc_ic_deci_pct  : BMS_SOC_INVALID;
+    uint16_t soc_mcu = (soc != NULL && soc->valid) ? soc->soc_mcu_deci_pct : BMS_SOC_INVALID;
+    uint8_t  flags   = 0U;
+    if (soc != NULL && soc->valid) {
+        flags |= (1U << 0);
+        if (soc->ocv_sync_active) {
+            flags |= (1U << 1);
+        }
+    }
+    flags |= (uint8_t)((data->ext_temp_valid & 0x07U) << 2);
+
+    f2[0] = (uint8_t)(soc_ic & 0xFFU);
+    f2[1] = (uint8_t)((soc_ic >> 8) & 0xFFU);
+    f2[2] = (uint8_t)(soc_mcu & 0xFFU);
+    f2[3] = (uint8_t)((soc_mcu >> 8) & 0xFFU);
+    f2[4] = (uint8_t)((data->ext_temp_valid & (1U << 0)) ? data->ext_temp_c[0] : BQ_TEMP_INVALID_C);
+    f2[5] = (uint8_t)((data->ext_temp_valid & (1U << 1)) ? data->ext_temp_c[1] : BQ_TEMP_INVALID_C);
+    f2[6] = (uint8_t)((data->ext_temp_valid & (1U << 2)) ? data->ext_temp_c[2] : BQ_TEMP_INVALID_C);
+    f2[7] = flags;
+
     bool ok0 = can_send_frame(CAN_ID_CELL_VOLTAGES, f0);
     bool ok1 = can_send_frame(CAN_ID_PACK_STATUS, f1);
-    return (ok0 && ok1);
+    bool ok2 = can_send_frame(CAN_ID_SOC_TEMPS, f2);
+    return (ok0 && ok1 && ok2);
 }

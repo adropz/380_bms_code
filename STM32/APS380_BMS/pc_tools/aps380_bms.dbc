@@ -18,3 +18,11 @@ BO_ 257 BMS_PackStatus: 8 BMS
  SG_ Safety_Status_A : 40|8@1+ (1,0) [0|255] "" PC
  SG_ Balancing_Mask : 48|8@1+ (1,0) [0|15] "" PC
  SG_ InternalTemp_C : 56|8@1- (1,0) [-128|127] "C" PC
+
+BO_ 258 BMS_SocTemps: 8 BMS
+ SG_ SocHybrid_pct : 0|16@1+ (0.1,0) [0|100] "%" PC
+ SG_ SocMcuCoulomb_pct : 16|16@1+ (0.1,0) [0|100] "%" PC
+ SG_ TempTS1_C : 32|8@1- (1,0) [-128|127] "C" PC
+ SG_ TempTS2_C : 40|8@1- (1,0) [-128|127] "C" PC
+ SG_ TempTS3_C : 48|8@1- (1,0) [-128|127] "C" PC
+ SG_ SocTempFlags : 56|8@1+ (1,0) [0|255] "" PC

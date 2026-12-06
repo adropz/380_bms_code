@@ -1,5 +1,6 @@
 #include "bms_app.h"
 #include "bq76952.h"
+#include "bms_soc.h"
 #include "st7789.h"
 #include "bms_ui.h"
 #include "can_bms.h"
@@ -9,6 +10,9 @@
 
 /* Latest snapshot of voltages, current, temperature, FETs, faults, and balancing */
 static BQ76952_Data_t     s_bms_data;
+
+/* Latest pack SoC estimates (hybrid BQ76952 DASTATUS6 + OCV, and MCU coulomb) */
+static BMS_Soc_t          s_soc_data;
 
 /* Current high-level operating state of the firmware */
 static BMS_State_t        s_state          = BMS_STATE_OFFLINE;
@@ -47,27 +51,43 @@ static void bms_fill_simulated_data(uint32_t now_ms, BQ76952_Data_t *out) {
     out->device_id = BQ76952_EXPECTED_DEV_ID;
 
     if (cycle_sec < 9U) {
-        out->cell_mv[0]      = (uint16_t)(3850U + ripple_mv);
-        out->cell_mv[1]      = (uint16_t)(3865U + ripple_mv);
-        out->cell_mv[2]      = (uint16_t)(3840U + ripple_mv);
-        out->cell_mv[3]      = (uint16_t)(3900U + ripple_mv);
-        out->current_ma      = -1250;
-        out->temp_deci_c     = 274;
-        out->temp_c          = 27;
-        out->fet_status      = (uint8_t)(BQ_FET_CHG_MASK | BQ_FET_DSG_MASK);
-        out->safety_status_a = 0x00U;
-        out->bal_mask        = (uint8_t)(1U << 3);
+        out->cell_mv[0]         = (uint16_t)(3850U + ripple_mv);
+        out->cell_mv[1]         = (uint16_t)(3865U + ripple_mv);
+        out->cell_mv[2]         = (uint16_t)(3840U + ripple_mv);
+        out->cell_mv[3]         = (uint16_t)(3900U + ripple_mv);
+        out->current_ma         = -1250;
+        out->temp_deci_c        = 274;
+        out->temp_c             = 27;
+        out->ext_temp_deci_c[0] = 248;
+        out->ext_temp_deci_c[1] = 253;
+        out->ext_temp_deci_c[2] = 269;
+        out->ext_temp_c[0]      = 25;
+        out->ext_temp_c[1]      = 25;
+        out->ext_temp_c[2]      = 27;
+        out->ext_temp_valid     = 0x07U;
+        out->passq_valid        = false;
+        out->fet_status         = (uint8_t)(BQ_FET_CHG_MASK | BQ_FET_DSG_MASK);
+        out->safety_status_a    = 0x00U;
+        out->bal_mask           = (uint8_t)(1U << 3);
     } else {
-        out->cell_mv[0]      = 4150U;
-        out->cell_mv[1]      = 4160U;
-        out->cell_mv[2]      = 4145U;
-        out->cell_mv[3]      = 4235U;
-        out->current_ma      = 0;
-        out->temp_deci_c     = 312;
-        out->temp_c          = 31;
-        out->fet_status      = BQ_FET_DSG_MASK;
-        out->safety_status_a = BQ_FAULT_COV_MASK;
-        out->bal_mask        = (uint8_t)(1U << 3);
+        out->cell_mv[0]         = 4150U;
+        out->cell_mv[1]         = 4160U;
+        out->cell_mv[2]         = 4145U;
+        out->cell_mv[3]         = 4235U;
+        out->current_ma         = 0;
+        out->temp_deci_c        = 312;
+        out->temp_c             = 31;
+        out->ext_temp_deci_c[0] = 281;
+        out->ext_temp_deci_c[1] = 286;
+        out->ext_temp_deci_c[2] = 304;
+        out->ext_temp_c[0]      = 28;
+        out->ext_temp_c[1]      = 29;
+        out->ext_temp_c[2]      = 30;
+        out->ext_temp_valid     = 0x07U;
+        out->passq_valid        = false;
+        out->fet_status         = BQ_FET_DSG_MASK;
+        out->safety_status_a    = BQ_FAULT_COV_MASK;
+        out->bal_mask           = (uint8_t)(1U << 3);
     }
 
     uint32_t sum_mv = (uint32_t)out->cell_mv[0] +
@@ -114,6 +134,7 @@ static void bms_poll_hardware(uint32_t now_ms) {
     if (BQ76952_ReadAll(&s_bms_data)) {
         s_i2c_err_count = 0U;
         s_state = (s_bms_data.safety_status_a != 0U) ? BMS_STATE_FAULT : BMS_STATE_NORMAL;
+        BMS_SoC_Update(&s_bms_data, now_ms, &s_soc_data);
     } else {
         /* Reset the STM32 I2C3 peripheral on failure and count consecutive errors */
         BQ76952_RecoverBus();
@@ -122,6 +143,11 @@ static void bms_poll_hardware(uint32_t now_ms) {
         if (s_i2c_err_count >= BMS_MAX_CONSEC_I2C_ERRS) {
             /* Zero stale data so neither the LCD nor CAN displays outdated readings */
             memset(&s_bms_data, 0, sizeof(s_bms_data));
+            BMS_SoC_Reset();
+            s_soc_data.soc_ic_deci_pct  = BMS_SOC_INVALID;
+            s_soc_data.soc_mcu_deci_pct = BMS_SOC_INVALID;
+            s_soc_data.valid            = false;
+            s_soc_data.ocv_sync_active  = false;
             s_state = BMS_STATE_OFFLINE;
             s_last_reinit_ms = now_ms;
         }
@@ -138,6 +164,11 @@ void BMS_App_Init(I2C_HandleTypeDef *hi2c_bms,
                   SPI_HandleTypeDef *hspi_lcd,
                   FDCAN_HandleTypeDef *hfdcan) {
     memset(&s_bms_data, 0, sizeof(s_bms_data));
+    BMS_SoC_Reset();
+    s_soc_data.soc_ic_deci_pct  = BMS_SOC_INVALID;
+    s_soc_data.soc_mcu_deci_pct = BMS_SOC_INVALID;
+    s_soc_data.valid            = false;
+    s_soc_data.ocv_sync_active  = false;
 
     /* 1. Initialize 2-inch ST7789 IPS LCD over SPI1 and draw static dashboard frame */
     ST7789_Init(hspi_lcd);
@@ -147,27 +178,31 @@ void BMS_App_Init(I2C_HandleTypeDef *hi2c_bms,
     (void)CAN_BMS_Init(hfdcan);
 
     /* 3. Initialize BMS backend (native HAL I2C3 on PC8/PC9, or simulation mode) */
+    uint32_t now_ms = HAL_GetTick();
 #if (BMS_SIMULATION_MODE == 1U)
     (void)hi2c_bms; /* Unused in simulation mode */
     s_state = BMS_STATE_SIMULATION;
-    bms_fill_simulated_data(HAL_GetTick(), &s_bms_data);
-    BMS_UI_Update(&s_bms_data, false, true);
+    bms_fill_simulated_data(now_ms, &s_bms_data);
+    BMS_SoC_Update(&s_bms_data, now_ms, &s_soc_data);
+    BMS_UI_Update(&s_bms_data, &s_soc_data, false, true);
 #else
     s_hi2c_bms = hi2c_bms;
     if (BQ76952_Init4S(s_hi2c_bms)) {
         s_state = BMS_STATE_NORMAL;
-        (void)BQ76952_ReadAll(&s_bms_data);
+        if (BQ76952_ReadAll(&s_bms_data)) {
+            BMS_SoC_Update(&s_bms_data, now_ms, &s_soc_data);
+        }
         if (s_bms_data.safety_status_a != 0U) {
             s_state = BMS_STATE_FAULT;
         }
     } else {
         s_state = BMS_STATE_OFFLINE;
-        s_last_reinit_ms = HAL_GetTick();
+        s_last_reinit_ms = now_ms;
     }
-    BMS_UI_Update(&s_bms_data, (s_state != BMS_STATE_OFFLINE), false);
+    BMS_UI_Update(&s_bms_data, &s_soc_data, (s_state != BMS_STATE_OFFLINE), false);
 #endif
 
-    s_last_loop_ms = HAL_GetTick();
+    s_last_loop_ms = now_ms;
 }
 
 void BMS_App_Tick(void) {
@@ -194,15 +229,16 @@ void BMS_App_Tick(void) {
 
 #if (BMS_SIMULATION_MODE == 1U)
     bms_fill_simulated_data(now_ms, &s_bms_data);
-    BMS_UI_Update(&s_bms_data, false, true);
-    (void)CAN_BMS_SendTelemetry(&s_bms_data);
+    BMS_SoC_Update(&s_bms_data, now_ms, &s_soc_data);
+    BMS_UI_Update(&s_bms_data, &s_soc_data, false, true);
+    (void)CAN_BMS_SendTelemetry(&s_bms_data, &s_soc_data);
 #else
     bms_poll_hardware(now_ms);
     bool bms_online = (s_state != BMS_STATE_OFFLINE);
-    BMS_UI_Update(&s_bms_data, bms_online, false);
+    BMS_UI_Update(&s_bms_data, &s_soc_data, bms_online, false);
 
     if (bms_online) {
-        (void)CAN_BMS_SendTelemetry(&s_bms_data);
+        (void)CAN_BMS_SendTelemetry(&s_bms_data, &s_soc_data);
     }
 #endif
 }

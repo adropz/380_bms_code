@@ -16,11 +16,16 @@ static I2C_HandleTypeDef *s_hi2c = NULL;
 #define CMD_TRANSFER_BUF        0x40U
 #define CMD_CHECKSUM            0x60U
 #define CMD_INT_TEMP            0x68U
+#define CMD_TS1_TEMP            0x70U
+#define CMD_TS2_TEMP            0x72U
+#define CMD_TS3_TEMP            0x74U
 #define CMD_FET_STATUS          0x7FU
 
 /* --- Subcommands (2-byte little-endian codes written to 0x3E/0x3F) --- */
 #define SUBCMD_DEVICE_NUMBER    0x0001U
 #define SUBCMD_FET_ENABLE       0x0022U
+#define SUBCMD_DASTATUS6        0x0076U
+#define SUBCMD_RESET_PASSQ      0x0082U
 #define SUBCMD_CB_ACTIVE_CELLS  0x0083U
 #define SUBCMD_SET_CFGUPDATE    0x0090U
 #define SUBCMD_EXIT_CFGUPDATE   0x0092U
@@ -246,10 +251,14 @@ bool BQ76952_Init4S(I2C_HandleTypeDef *hi2c) {
     ok &= bq_write_ram_float(DM_CC_GAIN, cc_gain);
     ok &= bq_write_ram_float(DM_CAPACITY_GAIN, cap_gain);
 
-    /* Disable external thermistors TS1..TS3 until 10 kOhm NTCs are attached to P3 */
-    ok &= bq_write_ram_u8(DM_TS1_CONFIG, 0x00U);
-    ok &= bq_write_ram_u8(DM_TS2_CONFIG, 0x00U);
-    ok &= bq_write_ram_u8(DM_TS3_CONFIG, 0x00U);
+    /*
+     * Enable external Semitec 103AT-2 (4316-103AT-2-ND) 10 kOhm NTCs on P3 (TS1..TS3):
+     *   0x0B = 18 kOhm internal pull-up + built-in 18K (103AT) temp model + reporting only
+     *   (Does NOT trigger hardware OT/UT protections yet; switch to 0x07/0x0F once verified.)
+     */
+    ok &= bq_write_ram_u8(DM_TS1_CONFIG, 0x0BU);
+    ok &= bq_write_ram_u8(DM_TS2_CONFIG, 0x0BU);
+    ok &= bq_write_ram_u8(DM_TS3_CONFIG, 0x0BU);
 
     /* 18650 Li-Ion voltage protections */
     ok &= bq_write_ram_u8(DM_CUV_THRESHOLD, 59U);    /* 59 * 50.6 mV = 2.985 V */
@@ -286,10 +295,17 @@ bool BQ76952_Init4S(I2C_HandleTypeDef *hi2c) {
     ok &= bq_send_subcmd(SUBCMD_EXIT_CFGUPDATE);
     HAL_Delay(10);
 
-    /* 5. Turn on CHG/DSG FETs under autonomous hardware protection */
+    /* 5. Reset hardware passed-charge integrator (DASTATUS6) to a clean zero baseline */
+    ok &= bq_send_subcmd(SUBCMD_RESET_PASSQ);
+
+    /* 6. Turn on CHG/DSG FETs under autonomous hardware protection */
     ok &= bq_send_subcmd(SUBCMD_ALL_FETS_ON);
 
     return ok;
+}
+
+bool BQ76952_ResetPassQ(void) {
+    return bq_send_subcmd(SUBCMD_RESET_PASSQ);
 }
 
 bool BQ76952_SetAllFetsOn(void) {
@@ -307,6 +323,7 @@ bool BQ76952_ReadAll(BQ76952_Data_t *out) {
 
     uint16_t raw_u16 = 0U;
     uint8_t  cb_buf[2] = {0U, 0U};
+    uint8_t  da6_buf[12] = {0U};
 
     /* Read our 4 active cells: VC1, VC2, VC3, and VC16 */
     if (!bq_read_u16(CMD_CELL1_VOLTAGE,  &out->cell_mv[0])) return false;
@@ -324,11 +341,58 @@ bool BQ76952_ReadAll(BQ76952_Data_t *out) {
     if (!bq_read_u16(CMD_INT_TEMP, &raw_u16)) return false;
     int32_t deci_c = (int32_t)raw_u16 - 2732;
     out->temp_deci_c = (int16_t)deci_c;
-    out->temp_c      = (int8_t)(deci_c / 10);
+    out->temp_c      = (int8_t)((deci_c >= 0) ? ((deci_c + 5) / 10) : ((deci_c - 5) / 10));
+
+    /* External thermistors TS1..TS3 (P3 header) in 0.1 K -> 0.1 C with open-pin check */
+    static const uint8_t ts_cmds[3] = { CMD_TS1_TEMP, CMD_TS2_TEMP, CMD_TS3_TEMP };
+    out->ext_temp_valid = 0U;
+    for (uint8_t i = 0U; i < 3U; i++) {
+        if (!bq_read_u16(ts_cmds[i], &raw_u16)) return false;
+        int32_t ts_dc = (int32_t)raw_u16 - 2732;
+        if (ts_dc >= (int32_t)BQ_EXT_TEMP_MIN_DECI_C &&
+            ts_dc <= (int32_t)BQ_EXT_TEMP_MAX_DECI_C) {
+            out->ext_temp_deci_c[i] = (int16_t)ts_dc;
+            int32_t whole = (ts_dc >= 0) ? ((ts_dc + 5) / 10) : ((ts_dc - 5) / 10);
+            if (whole > 127)  whole = 127;
+            if (whole < -127) whole = -127;
+            out->ext_temp_c[i] = (int8_t)whole;
+            out->ext_temp_valid |= (uint8_t)(1U << i);
+        } else {
+            out->ext_temp_deci_c[i] = BQ_TEMP_INVALID_DECI_C;
+            out->ext_temp_c[i]      = BQ_TEMP_INVALID_C;
+        }
+    }
 
     /* Read MOSFET status and Safety Status A fault flags */
     if (!bq_read_u8(CMD_FET_STATUS, &out->fet_status)) return false;
     if (!bq_read_u8(CMD_SAFETY_STATUS_A, &out->safety_status_a)) return false;
+
+    /* Read hardware accumulated passed charge from DASTATUS6 (0x0076) in mAh (USER_AMPS = 1 mA) */
+    if (bq_read_subcmd(SUBCMD_DASTATUS6, da6_buf, 12U)) {
+        int32_t acc_int = (int32_t)(
+            ((uint32_t)da6_buf[0])        |
+            ((uint32_t)da6_buf[1] << 8)   |
+            ((uint32_t)da6_buf[2] << 16)  |
+            ((uint32_t)da6_buf[3] << 24)
+        );
+        uint32_t acc_frac =
+            ((uint32_t)da6_buf[4])        |
+            ((uint32_t)da6_buf[5] << 8)   |
+            ((uint32_t)da6_buf[6] << 16)  |
+            ((uint32_t)da6_buf[7] << 24);
+        uint32_t acc_time =
+            ((uint32_t)da6_buf[8])        |
+            ((uint32_t)da6_buf[9] << 8)   |
+            ((uint32_t)da6_buf[10] << 16) |
+            ((uint32_t)da6_buf[11] << 24);
+
+        /* Q32.32 signed fixed-point in userAh (= mAh); RESET_PASSQ seeds frac to 0.5 mAh */
+        out->passq_mah    = ((double)acc_int + ((double)acc_frac / 4294967296.0)) - 0.5;
+        out->passq_time_s = acc_time;
+        out->passq_valid  = true;
+    } else {
+        out->passq_valid = false;
+    }
 
     /* Map 16-bit active balancing bitmask (VC1..VC3, VC16) into bits 0..3 */
     if (bq_read_subcmd(SUBCMD_CB_ACTIVE_CELLS, cb_buf, 2U)) {
