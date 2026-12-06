@@ -1,12 +1,12 @@
 """
-CAN protocol between the STM32G431 BMS firmware (can_bms.c) and this GUI.
+CAN protocol between the STM32G474 BMS firmware (can_bms.c) and this GUI.
 
-Matches the team firmware exactly (can_bms.c). If the firmware's
+Matches the team firmware exactly as it is (can_bms.c, 2026-11-24). If the firmware's
 frames change, this file is the only place in the GUI to update.
 
 Standard 11-bit IDs, little-endian, 8 data bytes, sent every BMS_LOOP_PERIOD_MS (200 ms):
 
-ID     Bytes  Contents (from BQ76952_Data_t + BMS_Soc_t)
+ID     Bytes  Contents (from BQ76952_Data_t)
 0x100  0-7    cell 1..4 voltage, uint16 each, mV                  (cell_mv[4])
 0x101  0-1    stack voltage, uint16, 10 mV                        (stack_10mv)
        2-3    pack current, int16, mA, + = charge, - = discharge  (current_ma)
@@ -16,26 +16,24 @@ ID     Bytes  Contents (from BQ76952_Data_t + BMS_Soc_t)
                 bit2 CUV, bit3 COV, bit4 OCC, bit5 OCD1, bit6 OCD2, bit7 SCD
        6      balancing mask, bit n = cell n+1                    (bal_mask)
        7      BQ76952 die temperature, int8, whole degC           (temp_c)
-0x102  0-1    hybrid SoC (BQ76952 DASTATUS6 + OCV), uint16, 0.1%  (0xFFFF = n/a)
-       2-3    STM32 software coulomb SoC, uint16, 0.1%            (0xFFFF = n/a)
-       4      external NTC TS1 (P3 pins 5-6), int8 degC           (-128 = open/n/a)
-       5      external NTC TS2 (P3 pins 3-4), int8 degC           (-128 = open/n/a)
-       6      external NTC TS3 (P3 pins 1-2), int8 degC           (-128 = open/n/a)
-       7      status flags: bit0=SoC valid, bit1=OCV sync, bit2..4=TS1..TS3 valid
+0x102  0-1    hybrid SOC, uint16, 0.1 %                           (soc_ic_deci_pct)
+       2-3    MCU coulomb-count SOC, uint16, 0.1 %                (soc_mcu_deci_pct)
+       4-6    TS1, TS2, TS3 thermistor temperature, int8, degC    (ext_temp_c[0..2])
+       7      flags: bit0 SOC valid, bit1 OCV sync active,
+                     bit2..4 TS1..TS3 reading valid
+              Values whose flag is clear are shown as "n/a".
 
-0x102 is the last frame of each cycle, so the GUI treats it as the heartbeat.
-The firmware does not accept commands yet (RX frames are rejected).
+Frames arrive in the order 0x100, 0x101, 0x102. The last one of the cycle is the
+heartbeat: 0x102 on current firmware, 0x101 on older firmware that has no 0x102.
+TS1..TS3 are shown as T2..T4 (between cells 1-2, 2-3, 3-4); T1 is the BQ76952 die.
+The firmware does not accept commands (RX frames are rejected).
 """
 import struct
 
 ID_CELLS = 0x100
 ID_PACK = 0x101
 ID_SOC_TEMPS = 0x102
-ID_CYCLE_END = ID_SOC_TEMPS   # frame that completes one telemetry cycle
 ID_CMD = 0x200                # reserved for future PC -> BMS commands
-
-SOC_INVALID_RAW = 0xFFFF
-TEMP_INVALID_RAW = -128
 
 NUM_CELLS = 4
 NUM_TEMPS = 4
@@ -111,7 +109,7 @@ def decode(arbitration_id, data):
         return {
             "pack_v": stack_10mv / 100.0,
             "current_a": current_a,
-            "temp_die_c": float(temp_c),
+            "temp_die": float(temp_c),           # merged into temps_c[0] by the GUI
             "faults": faults,
             "balance_mask": bal,
             "state": state_name(faults, bal, current_a),
@@ -121,19 +119,14 @@ def decode(arbitration_id, data):
             "safety_raw": ssa,
         }
     if arbitration_id == ID_SOC_TEMPS:
-        soc_ic_raw, soc_mcu_raw, t1, t2, t3, flags = struct.unpack_from("<HHbbbB", data)
-        soc_valid = bool(flags & (1 << 0))
-        soc_ic = (soc_ic_raw / 10.0) if (soc_valid and soc_ic_raw <= 1000) else None
-        soc_mcu = (soc_mcu_raw / 10.0) if (soc_valid and soc_mcu_raw <= 1000) else None
-        ext_temps = [
-            float(t) if ((flags & (1 << (2 + i))) and t != TEMP_INVALID_RAW) else None
-            for i, t in enumerate((t1, t2, t3))
-        ]
+        soc_ic, soc_mcu, t1, t2, t3, flags = struct.unpack_from("<HHbbbB", data)
+        soc_ok = bool(flags & 0x01)
+        ext = [float(t) if flags & (1 << (2 + i)) else None for i, t in enumerate((t1, t2, t3))]
         return {
-            "soc_ic": soc_ic,
-            "soc_mcu": soc_mcu,
-            "ext_temps_c": ext_temps,
-            "soc_flags": flags,
+            "soc_ic": soc_ic / 10.0 if soc_ok and soc_ic != 0xFFFF else None,
+            "soc_mcu": soc_mcu / 10.0 if soc_ok and soc_mcu != 0xFFFF else None,
+            "temp_ext": ext,                     # merged into temps_c[1..3] by the GUI
+            "ocv_sync": bool(flags & 0x02),
         }
     return None
 
@@ -150,23 +143,23 @@ def encode_pack_status(pack_v, current_a, chg_fet=True, dsg_fet=True, safety_raw
                        fet, safety_raw & 0xFF, bal_mask & 0xFF, int(round(temp_c)))
 
 
-def encode_soc_temps(soc_ic=None, soc_mcu=None, ext_temps=(None, None, None), ocv_sync=False):
+def encode_soc_temps(soc_ic=None, soc_mcu=None, ext_temps=(None, None, None), ocv_sync=False,
+                     invalid_soc=0xFFFF, invalid_temp=-128):
     flags = 0
-    if soc_ic is not None or soc_mcu is not None:
-        flags |= 1 << 0
-    if ocv_sync:
-        flags |= 1 << 1
-    soc_ic_raw = SOC_INVALID_RAW if soc_ic is None else max(0, min(1000, int(round(soc_ic * 10))))
-    soc_mcu_raw = SOC_INVALID_RAW if soc_mcu is None else max(0, min(1000, int(round(soc_mcu * 10))))
-    t_bytes = []
-    for i in range(3):
-        t = ext_temps[i] if i < len(ext_temps) else None
+    if soc_ic is not None and soc_mcu is not None:
+        flags |= 1
+        if ocv_sync:
+            flags |= 2
+    raw_t = []
+    for i, t in enumerate(ext_temps):
         if t is None:
-            t_bytes.append(TEMP_INVALID_RAW)
+            raw_t.append(invalid_temp)
         else:
             flags |= 1 << (2 + i)
-            t_bytes.append(max(-127, min(127, int(round(t)))))
-    return struct.pack("<HHbbbB", soc_ic_raw, soc_mcu_raw, t_bytes[0], t_bytes[1], t_bytes[2], flags)
+            raw_t.append(int(round(t)))
+    si = int(round(soc_ic * 10)) if flags & 1 else invalid_soc
+    sm = int(round(soc_mcu * 10)) if flags & 1 else invalid_soc
+    return struct.pack("<HHbbbB", si, sm, *raw_t, flags)
 
 
 def encode_command(name, arg=0):

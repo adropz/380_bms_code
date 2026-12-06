@@ -45,15 +45,16 @@ The layout is defined in `protocol.py`; change it there if the firmware changes.
 | | 4 | BQ76952 FET_Status (bit0 CHG, bit2 DSG) |
 | | 5 | BQ76952 Safety_Status_A (CUV, COV, OCC, OCD1, OCD2, SCD) |
 | | 6 | balancing mask |
-| | 7 | BQ76952 die temperature, int8 °C |
-| 0x102 | 0–1 | hybrid SoC (BQ76952 DASTATUS6 + OCV), uint16, 0.1% (`0xFFFF` = n/a) |
-| | 2–3 | STM32 software coulomb SoC, uint16, 0.1% (`0xFFFF` = n/a) |
-| | 4–6 | external 103AT-2 NTCs TS1, TS2, TS3 (P3), int8 °C (`-128` = open/n/a) |
-| | 7 | status flags (bit0 = SoC valid, bit1 = OCV rest-sync, bits2..4 = TS1..TS3 valid) |
+| | 7 | BQ76952 die temperature, int8 °C → **T1** |
+| 0x102 | 0–1 | hybrid SOC, uint16, 0.1 % → **SOC - BMS IC** |
+| | 2–3 | MCU coulomb-count SOC, uint16, 0.1 % → **SOC - STM32 coulomb** |
+| | 4–6 | TS1, TS2, TS3 thermistors, int8 °C → **T2, T3, T4** |
+| | 7 | flags: bit0 SOC valid, bit1 OCV sync, bits2–4 TS1–TS3 valid |
 
-0x102 is the last frame of each cycle, so it acts as the heartbeat. A gap of more than 1 s
-shows "No heartbeat". The firmware does not accept commands yet, so the GUI is monitor-only
-(no command buttons).
+Values whose valid flag is clear show as n/a. The last frame of each cycle is the heartbeat:
+0x102 on current firmware, or 0x101 on older firmware that doesn't send 0x102 (the GUI works
+with both). A gap of more than 1 s shows "No heartbeat". The firmware doesn't accept commands,
+so the GUI is monitor-only (no command buttons).
 
 The simulator and replay files aren't limited by this format: they also carry SOC, four
 temperatures and the temperature faults, so you can try every part of the GUI.
@@ -66,7 +67,8 @@ fault clears, or when you press Dismiss. The text lives in `FAULT_INFO` in `prot
 there to match your thresholds and firmware.
 
 ## Graphs
-Two tabs: **Cell voltages** and **Pack V / I**. Left-drag pans, right-drag or the mouse wheel zooms.
+Three tabs: **Cell voltages**, **Pack V / I** and **Balancing**. The Balancing tab is a logic-style
+plot: each cell's line steps up to ON (in that cell's colour) while the BQ76952 is bleeding it. Left-drag pans, right-drag or the mouse wheel zooms.
 **Reset view** (top right of the graphs) undoes any panning and zooming and goes back to the
 default view that follows the live data.
 
@@ -82,5 +84,5 @@ the app looks the same on every PC.
 
 ## Requirement mapping
 - **M1–M3**: per-cell voltage, current, and temperature readouts; the CSV log holds the data to compare against DMM/reference readings.
-- **S1/S2**: SOC readouts for the BMS IC and STM32 estimates (n/a until the firmware sends SOC).
+- **S1/S2**: SOC readouts for the BMS IC and STM32 estimates (from CAN frame 0x102).
 - **P1/P3**: fault lamps, FET state, and balancing status per cell.

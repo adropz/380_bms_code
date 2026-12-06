@@ -27,7 +27,7 @@ SHORT_FAULT_NAMES = {0: "Over-voltage", 1: "Under-voltage", 2: "Over-current chg
                      4: "Short circuit", 5: "Over-temp", 6: "Under-temp", 7: "IC comms lost",
                      8: "MCU watchdog"}
 TEMP_NAMES = ["T1 · cells 1–2", "T2 · cells 3–4", "T3 · FETs/shunt", "T4 · board"]   # simulator / test data
-TEMP_NAMES_BOARD = ["T1 · TS1 (P3)", "T2 · TS2 (P3)", "T3 · TS3 (P3)", "T4 · BQ76952 die"]  # real board (can_bms.c)
+TEMP_NAMES_BOARD = ["T1 · BQ76952 die", "T2 · cells 1–2", "T3 · cells 2–3", "T4 · cells 3–4"]                                # real board (can_bms.c)
 HISTORY_S = 300          # seconds of data kept in the plots
 LINK_TIMEOUT_S = 1.0     # heartbeat older than this = link lost
 # Slightly darker palette
@@ -109,7 +109,7 @@ class MainWindow(QMainWindow):
         self.log_writer = None
         self.hist = {k: deque(maxlen=HISTORY_S * 12) for k in
                      ["t", "c0", "c1", "c2", "c3", "pack_v", "current", "soc_ic", "soc_mcu",
-                      "t0", "t1", "t2", "t3"]}
+                      "t0", "t1", "t2", "t3", "bal"]}
 
         root = QWidget()
         self.setCentralWidget(root)
@@ -234,7 +234,7 @@ class MainWindow(QMainWindow):
         self.s_pack_v = Stat("Pack voltage", " V")
         self.s_current = Stat("Current (+chg / -dsg)", " A")
         self.s_power = Stat("Power", " W")
-        self.s_soc_ic = Stat("SOC - Hybrid (BQ+OCV)", " %")
+        self.s_soc_ic = Stat("SOC - BMS IC", " %")
         self.s_soc_mcu = Stat("SOC - STM32 coulomb", " %")
         self.s_state = Stat("State")
         for i, s in enumerate([self.s_pack_v, self.s_current, self.s_power,
@@ -552,6 +552,21 @@ class MainWindow(QMainWindow):
             lambda: self.vb2.setGeometry(self.p_pack.getViewBox().sceneBoundingRect()))
         tabs.addTab(self.p_pack, "Pack V / I")
 
+        # Balancing: logic-analyser style. Grey OFF baseline; each cell draws a pulse in its
+        # own colour up to ON while it is being bled. Only one cell balances at a time
+        # (Cell Balance Max Cells = 1), so all four share one axis.
+        self.p_bal = plot("Balancing", "")
+        self.p_bal.setLabel("left", "Balancing")
+        ax = self.p_bal.getAxis("left")
+        ax.setTicks([[(0, "OFF"), (1, "ON")]])
+        self.p_bal.setYRange(-0.25, 1.35, padding=0)
+        self.p_bal.getViewBox().setMouseEnabled(y=False)       # zoom/pan only in time
+        self.p_bal.getViewBox().enableAutoRange(axis=pg.ViewBox.YAxis, enable=False)
+        self.c_bal_base = self.p_bal.plot(pen=pg.mkPen("#5c6470", width=2))
+        self.c_bal = [self.p_bal.plot(pen=pg.mkPen(CELL_COLORS[i], width=3), name=f"Cell {i + 1}")
+                      for i in range(P.NUM_CELLS)]
+        tabs.addTab(self.p_bal, "Balancing")
+
         # Reset view: undo any pan (left-drag) / zoom (right-drag, wheel) and go back to
         # the default auto-scaling, following the newest data
         reset = QPushButton("Reset view")
@@ -571,6 +586,9 @@ class MainWindow(QMainWindow):
         return tabs
 
     def _reset_graph_view(self):
+        bal_vb = self.p_bal.getViewBox()
+        bal_vb.autoRange(); bal_vb.enableAutoRange(axis=pg.ViewBox.XAxis, enable=True)
+        self.p_bal.setYRange(-0.25, 1.35, padding=0)                 # fixed OFF/ON axis
         for vb in (self.p_cells.getViewBox(), self.p_pack.getViewBox()):
             vb.autoRange()                                               # snap to all data now
             vb.enableAutoRange(axis=pg.ViewBox.XYAxes, enable=True)      # ...and keep following it
@@ -630,6 +648,7 @@ class MainWindow(QMainWindow):
                 board_log = isinstance(self.source, ReplaySource) and self._is_board_log(self.replay_path)
                 self._set_temp_names(TEMP_NAMES_BOARD if board_log else TEMP_NAMES)
             self._cycle = 0
+            self._pack_no_102 = 0
             self.source.error.connect(self._on_error)
             src = self.source
             src.finished.connect(lambda: self._on_source_finished(src))
@@ -672,11 +691,23 @@ class MainWindow(QMainWindow):
         if d is None:
             return
         self.frames += 1
+        temps = list(self.latest.get("temps_c") or [None] * P.NUM_TEMPS)
+        if "temp_die" in d:                 # 0x101: T1 = BQ76952 die
+            temps[0] = d.pop("temp_die")
+        if "temp_ext" in d:                 # 0x102: T2..T4 = TS1..TS3
+            temps[1:4] = d.pop("temp_ext")
+        d["temps_c"] = temps
         self.latest.update(d)
-        if "ext_temps_c" in self.latest or "temp_die_c" in self.latest:
-            ext = self.latest.get("ext_temps_c", [None, None, None])
-            self.latest["temps_c"] = [ext[0], ext[1], ext[2], self.latest.get("temp_die_c")]
-        if arb_id == P.ID_CYCLE_END:        # 0x102 is the last frame of each firmware cycle
+        # The last frame of each firmware cycle is the heartbeat: 0x102 on current
+        # firmware, 0x101 on older firmware that never sends 0x102. Old firmware is
+        # recognised when two 0x101 frames arrive with no 0x102 between them.
+        old_fw_end = False
+        if arb_id == P.ID_SOC_TEMPS:
+            self._pack_no_102 = 0
+        elif arb_id == P.ID_PACK:
+            self._pack_no_102 = getattr(self, "_pack_no_102", 0) + 1
+            old_fw_end = self._pack_no_102 >= 2
+        if arb_id == P.ID_SOC_TEMPS or old_fw_end:
             self._cycle += 1
             self.latest["heartbeat"] = self._cycle & 0xFF
             self._cycle_done()
@@ -694,12 +725,21 @@ class MainWindow(QMainWindow):
 
     @staticmethod
     def _is_board_log(path):
-        """A log recorded from the real board has only T1 (BQ76952 die); T2..T4 are empty."""
+        """True if the log was recorded from the real board.
+
+        The board sends temperatures as whole degrees (int8 on CAN). Older firmware sent only
+        T1, so T2..T4 are empty. The simulator's temperatures have decimals.
+        """
         try:
             with open(path, newline="") as fh:
                 rows = csv.DictReader(fh)
-                first = next(rows)
-            return all(not first.get(f"temp{i}_C") for i in (2, 3, 4))
+                vals = []
+                for n, row in enumerate(rows):
+                    if n >= 20:
+                        break
+                    vals += [row.get(f"temp{i}_C") or "" for i in (1, 2, 3, 4)]
+            vals = [float(v) for v in vals if v.strip()]
+            return bool(vals) and all(v == int(v) for v in vals)
         except Exception:  # noqa: BLE001
             return False
 
@@ -718,6 +758,7 @@ class MainWindow(QMainWindow):
             h[f"c{i}"].append(L["cell_v"][i])
         h["pack_v"].append(L["pack_v"])
         h["current"].append(L["current_a"])
+        h["bal"].append(int(L.get("balance_mask", 0)) & 0x0F)
         nan = float("nan")
         h["soc_ic"].append(nan if L.get("soc_ic") is None else L["soc_ic"])
         h["soc_mcu"].append(nan if L.get("soc_mcu") is None else L["soc_mcu"])
@@ -834,6 +875,28 @@ class MainWindow(QMainWindow):
             self.c_cells[i].setData(t, list(h[f"c{i}"]))
         self.c_current.setData(t, list(h["current"]))
         self.c_packv.setData(t, list(h["pack_v"]))
+        self._update_balance_plot(t, list(h["bal"]))
+
+    def _update_balance_plot(self, t, masks):
+        """Turn the per-sample balancing mask into ON pulses per cell (rising edge at the
+        first ON sample, falling edge at the first OFF sample)."""
+        if not t:
+            return
+        self.c_bal_base.setData([t[0], t[-1]], [0, 0])
+        nan = float("nan")
+        for c in range(P.NUM_CELLS):
+            bit = 1 << c
+            xs, ys = [], []
+            on_since = None
+            for ti, m in zip(t, masks):
+                if m & bit and on_since is None:
+                    on_since = ti
+                elif not m & bit and on_since is not None:
+                    xs += [on_since, on_since, ti, ti, ti]; ys += [0, 1, 1, 0, nan]
+                    on_since = None
+            if on_since is not None:                     # still balancing now
+                xs += [on_since, on_since, t[-1]]; ys += [0, 1, 1]
+            self.c_bal[c].setData(xs, ys, connect="finite")
 
     # ---------------------------------------------------------------- logging
     def _toggle_log(self, checked):
