@@ -30,7 +30,7 @@ Core/Src/bms_ui.o: ../Core/Src/bms_ui.c ../Core/Inc/bms_ui.h \
  ../Drivers/STM32G4xx_HAL_Driver/Inc/stm32g4xx_hal_pwr_ex.h \
  ../Drivers/STM32G4xx_HAL_Driver/Inc/stm32g4xx_hal_spi.h \
  ../Drivers/STM32G4xx_HAL_Driver/Inc/stm32g4xx_hal_spi_ex.h \
- ../Core/Inc/st7789.h
+ ../Core/Inc/bms_soc.h ../Core/Inc/st7789.h
 ../Core/Inc/bms_ui.h:
 ../Core/Inc/bq76952.h:
 ../Core/Inc/main.h:
@@ -64,4 +64,5 @@ Core/Src/bms_ui.o: ../Core/Src/bms_ui.c ../Core/Inc/bms_ui.h \
 ../Drivers/STM32G4xx_HAL_Driver/Inc/stm32g4xx_hal_pwr_ex.h:
 ../Drivers/STM32G4xx_HAL_Driver/Inc/stm32g4xx_hal_spi.h:
 ../Drivers/STM32G4xx_HAL_Driver/Inc/stm32g4xx_hal_spi_ex.h:
+../Core/Inc/bms_soc.h:
 ../Core/Inc/st7789.h:

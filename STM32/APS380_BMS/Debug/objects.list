@@ -1,4 +1,5 @@
 "./Core/Src/bms_app.o"
+"./Core/Src/bms_soc.o"
 "./Core/Src/bms_ui.o"
 "./Core/Src/bq76952.o"
 "./Core/Src/can_bms.o"

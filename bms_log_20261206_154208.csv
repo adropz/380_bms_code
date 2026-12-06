@@ -1,0 +1,1 @@
+timestamp,t_s,cell1_V,cell2_V,cell3_V,cell4_V,pack_V,current_A,soc_ic_pct,soc_mcu_pct,temp1_C,temp2_C,temp3_C,temp4_C,state,faults_hex,balance_mask,chg_fet,dsg_fet

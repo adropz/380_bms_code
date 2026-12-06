@@ -29,8 +29,9 @@ Core/Src/bms_app.o: ../Core/Src/bms_app.c ../Core/Inc/bms_app.h \
  ../Drivers/STM32G4xx_HAL_Driver/Inc/stm32g4xx_hal_pwr_ex.h \
  ../Drivers/STM32G4xx_HAL_Driver/Inc/stm32g4xx_hal_spi.h \
  ../Drivers/STM32G4xx_HAL_Driver/Inc/stm32g4xx_hal_spi_ex.h \
- ../Core/Inc/bq76952.h ../Core/Inc/st7789.h ../Core/Inc/bms_ui.h \
- ../Core/Inc/bq76952.h ../Core/Inc/can_bms.h
+ ../Core/Inc/bq76952.h ../Core/Inc/bms_soc.h ../Core/Inc/bq76952.h \
+ ../Core/Inc/st7789.h ../Core/Inc/bms_ui.h ../Core/Inc/bms_soc.h \
+ ../Core/Inc/can_bms.h
 ../Core/Inc/bms_app.h:
 ../Core/Inc/main.h:
 ../Drivers/STM32G4xx_HAL_Driver/Inc/stm32g4xx_hal.h:
@@ -64,7 +65,9 @@ Core/Src/bms_app.o: ../Core/Src/bms_app.c ../Core/Inc/bms_app.h \
 ../Drivers/STM32G4xx_HAL_Driver/Inc/stm32g4xx_hal_spi.h:
 ../Drivers/STM32G4xx_HAL_Driver/Inc/stm32g4xx_hal_spi_ex.h:
 ../Core/Inc/bq76952.h:
+../Core/Inc/bms_soc.h:
+../Core/Inc/bq76952.h:
 ../Core/Inc/st7789.h:
 ../Core/Inc/bms_ui.h:
-../Core/Inc/bq76952.h:
+../Core/Inc/bms_soc.h:
 ../Core/Inc/can_bms.h:

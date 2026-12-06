@@ -32,6 +32,9 @@ static I2C_HandleTypeDef *s_hi2c = NULL;
 #define SUBCMD_ALL_FETS_OFF     0x0095U
 #define SUBCMD_ALL_FETS_ON      0x0096U
 
+/* Empirical current calibration factor (scales CC_Gain and Capacity_Gain) */
+#define BQ_CURRENT_CAL_SCALE    0.8115f
+
 /* --- Data Memory (RAM) Addresses (programmed inside CONFIG_UPDATE mode) --- */
 #define DM_CC_GAIN              0x91A8U  /* F4: 7.4768 / Rsense_mOhm */
 #define DM_CAPACITY_GAIN        0x91ACU  /* F4: CC_Gain * 298261.6178 */
@@ -245,9 +248,9 @@ bool BQ76952_Init4S(I2C_HandleTypeDef *hi2c) {
     /* Enable 4S cells: VC1 (bit 0), VC2 (bit 1), VC3 (bit 2), and VC16 (bit 15) */
     ok &= bq_write_ram_u16(DM_VCELL_MODE, 0x8007U);
 
-    /* Calibrate coulomb counter for R3 = 4.0 mOhm shunt resistor */
-    const float cc_gain  = 7.4768f / 4.0f;           /* 1.8692 */
-    const float cap_gain = cc_gain * 298261.6178f;   /* 557510.6 */
+    /* Calibrate coulomb counter for R3 = 4.0 mOhm shunt with empirical 0.8115x scale */
+    const float cc_gain  = (7.4768f / 4.0f) * BQ_CURRENT_CAL_SCALE; /* 1.516856 */
+    const float cap_gain = cc_gain * 298261.6178f;                  /* 452419.9 */
     ok &= bq_write_ram_float(DM_CC_GAIN, cc_gain);
     ok &= bq_write_ram_float(DM_CAPACITY_GAIN, cap_gain);
 

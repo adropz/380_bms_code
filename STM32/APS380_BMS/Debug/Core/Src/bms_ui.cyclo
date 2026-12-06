@@ -1,3 +1,6 @@
-../Core/Src/bms_ui.c:35:13:draw_cell_bar	8
-../Core/Src/bms_ui.c:62:6:BMS_UI_Init	1
-../Core/Src/bms_ui.c:74:6:BMS_UI_Update	22
+../Core/Src/bms_ui.c:33:13:draw_cell_bar	8
+../Core/Src/bms_ui.c:60:17:soc_color_from_deci	3
+../Core/Src/bms_ui.c:70:13:draw_soc_bar	5
+../Core/Src/bms_ui.c:93:13:draw_temp_field	12
+../Core/Src/bms_ui.c:120:6:BMS_UI_Init	1
+../Core/Src/bms_ui.c:132:6:BMS_UI_Update	34

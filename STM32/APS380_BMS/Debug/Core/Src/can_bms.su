@@ -1,3 +1,3 @@
 ../Core/Src/can_bms.c:13:13:can_send_frame	96	static
 ../Core/Src/can_bms.c:46:6:CAN_BMS_Init	24	static
-../Core/Src/can_bms.c:64:6:CAN_BMS_SendTelemetry	40	static
+../Core/Src/can_bms.c:64:6:CAN_BMS_SendTelemetry	56	static
